@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memmoria</title>
+<style>
+*{box-sizing:border-box}
+body{margin:auto;max-width:1250px;padding:4vw;background:#f8f8f3;color:#203730;font:16px/1.5 system-ui}
+header{display:flex;align-items:center;gap:18px;flex-wrap:wrap;border-bottom:1px solid #becac2;padding-bottom:24px}
+h1{font: bold 34px Georgia;margin:0 auto 0 0}
+input,button,select{font:inherit;padding:8px 14px;border:1px solid #bac9c1;border-radius:8px;background:white;color:inherit;max-width:100%}
+button{cursor:pointer}button[aria-pressed=true]{background:#184e40;color:white}
+main{display:grid;grid-template-columns: 1fr 1.15fr;gap:4vw}
+section{min-width:0}
+article{border:1px solid #dde3dc;border-radius:10px;padding:18px;margin:12px 0;background:white;overflow-wrap:anywhere}
+small,code{display:block;color:#546961;font:13px/1.6 monospace}
+code{margin-top:10px;color:#764c17}
+p{white-space:pre-wrap;margin:6px 0 0}
+h2{font-size:19px;margin:24px 0 12px}
+#tasks p{font-weight:600}
+[data-status=active]{border-left:4px solid #168267}
+[data-status=done]{background:#edf1eb}
+@media(max-width:740px){main{display:block}}
+</style>
+<header><h1>Memmoria</h1><small id="sync"></small><input type="search" id="query" placeholder="Search tasks and history" aria-label="Search tasks and history"></header>
+<main>
+<section><h2>Agents</h2><div id="agents"></div><h2>Tasks</h2><div id="tasks"></div></section>
+<section><h2>History</h2><button aria-pressed="true">All events</button> <button aria-pressed="false">Memories</button> <select id="folder" aria-label="Channel"><option value="">Channels</option></select><div id="events"></div></section>
+</main>
+<script>
+const el=id=>document.getElementById(id)
+let tasks=[],events=[],rooms=[],memories=false
+function add(parent,tag,text){
+ const node=document.createElement(tag)
+ node.textContent=text
+ parent.append(node)
+ return node
+}
+function draw(){
+ const search=el('query').value.toLowerCase()
+ function list(id,items,render){
+  const root=el(id)
+  root.replaceChildren()
+  for(const item of items){
+   const card=document.createElement('article')
+   render(card,item)
+   if(card.innerText.toLowerCase().includes(search))root.append(card)
+  }
+  if(!root.childElementCount)add(root,'small','No results')
+ }
+ list('tasks',tasks,(card,t)=>{
+  card.dataset.status=t.status
+  add(card,'small','#'+t.id+' · v'+t.version+' · '+t.status+' '+(t.owner||''))
+  add(card,'p',t.title)
+  for(const path of Object.values(t.databases||{}))add(card,'code',path)
+ })
+ const folder=el('folder')
+ const selected=folder.value
+ const paths=rooms
+ folder.replaceChildren(new Option('Channels',''),...paths.map(p=>new Option(p,p)))
+ folder.value=selected
+ const history=selected?events.filter(e=>e.action==='chat'&&(e.folder||e.target)===selected):memories?events.filter(e=>e.action==='memory'):events
+ list('events',history,(card,e)=>{
+  const task=e.task||(e.action==='todo'?e.id:null)
+  add(card,'small',e.id+' · '+new Date(e.at).toLocaleString()+' · '+e.actor+' · '+e.action+(task?' #'+task:''))
+  if(e.action==='chat'&&!selected)add(card,'code',e.folder||e.target)
+  add(card,'p',e.text)
+ })
+}
+document.querySelectorAll('button').forEach((button,i)=>button.onclick=()=>{
+ el('folder').value=''
+ memories=Boolean(i)
+ document.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b===button))
+ draw()
+})
+el('folder').onchange=()=>{
+ memories=false
+ document.querySelectorAll('button').forEach((b,i)=>b.setAttribute('aria-pressed',!i&&!el('folder').value))
+ draw()
+}
+el('query').oninput=draw
+async function get(path){
+ const r=await fetch(path)
+ if(!r.ok)throw Error(r.status)
+ return r.json()
+}
+async function refresh(){
+ try{
+  const [agents,state]=await Promise.all([get('/who'),get('/channels')])
+  const people=el('agents')
+  people.replaceChildren()
+  for(const [name,a] of Object.entries(agents).sort(([a],[b])=>a.localeCompare(b))){
+   const label=add(people,'small',(a.online?'● ':'○ ')+name+' · '+a.activity+' · '+new Date(a.last_seen).toLocaleTimeString())
+   label.style.color=a.online?'#007055':'#68726d'
+  }
+  if(!people.childElementCount)add(people,'small','No agents yet')
+  rooms=Object.keys(state.channels).sort()
+  const fresh=await get('/events?after='+(events[0]?.id||0))
+  if(fresh.length||!events.length){
+   tasks=await get('/tasks')
+   events=fresh.reverse().concat(events)
+   draw()
+  }
+  el('sync').textContent='Updated '+new Date().toLocaleTimeString()
+ }catch{el('sync').textContent='Offline · retrying'}
+ setTimeout(refresh,2000)
+}
+refresh()
+</script>
+</html>

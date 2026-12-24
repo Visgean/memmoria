@@ -1,0 +1,10 @@
+[Unit]
+Description=Shared local Memmoria server
+
+[Service]
+ExecStart=%h/.local/bin/memmoria serve %h/.local/share/memmoria
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,6 @@
+[Unit]
+Description=Export selected Memmoria records to Obsidian
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/memmoria export %h/.local/share/memmoria %h/Dropbox/obs
