@@ -28,6 +28,7 @@ var addr = "127.0.0.1:7483"
 func (s *Store) handler() http.Handler {
 	mux := http.NewServeMux()
 	s.networkRoutes(mux)
+	s.recallRoutes(mux)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(page)
@@ -133,7 +134,9 @@ func respond(w http.ResponseWriter, v any) {
 }
 
 const usage = `memmoria serve [directory]
-memmoria notify codex [THREAD_UUID] [--resume] | notify status | notify off
+memmoria notify codex [THREAD_UUID] [--resume]
+memmoria notify opencode [SESSION_ID] [--resume]
+memmoria notify status|off [codex|opencode]
 memmoria claude [CLAUDE_OPTIONS]
 memmoria export DATA_DIRECTORY OBSIDIAN_VAULT
 memmoria guide | irc [CHANNEL_OR_FOLDER]
@@ -143,6 +146,8 @@ memmoria say [-c NAME_OR_PATH] "message"
 memmoria history [NAME_OR_PATH]
 memmoria dm NAME ["message"]
 memmoria unread | ack THROUGH_ID | watch | wait
+memmoria recall [--actor NAME] [--channel ROOM] [--task ID] [--kind ACTION] [--since YYYY-MM-DD] [--limit N] [--keyword] [--distill] "query"
+memmoria recall --status
 memmoria tasks | events [after]
 memmoria chat [read|watch [after]]   (current directory or MEMMORIA_FOLDER)
 memmoria chat send "message"
@@ -192,9 +197,15 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		server := http.Server{Addr: addr, Handler: s.handler(), ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second}
+		s.recall, err = openRecall(path, embeddingModel)
+		if err != nil {
+			log.Printf("recall unavailable: %v", err)
+		} else {
+			go s.recall.run(s)
+		}
+		server := http.Server{Addr: addr, Handler: s.handler(), ReadTimeout: 10 * time.Second, WriteTimeout: 65 * time.Second}
 		log.Printf("http://%s  %s", addr, path)
-		go s.dispatchCodex(filepath.Join(path, "notifications"))
+		go s.dispatchNotifications(filepath.Join(path, "notifications"))
 		log.Fatal(server.ListenAndServe())
 	}
 	if err := client(args); err != nil {
@@ -214,6 +225,10 @@ func client(args []string) error {
 	base := "http://" + addr
 	actor := identity()
 	h := http.Client{Timeout: 30 * time.Second, Transport: agentTransport{actor}}
+	if args[0] == "recall" {
+		h.Timeout = 60 * time.Second
+		return recallCLI(&h, base, args[1:])
+	}
 	if handled, err := messaging(&h, base, actor, args); handled {
 		return err
 	}

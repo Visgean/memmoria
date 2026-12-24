@@ -42,6 +42,7 @@ type Task struct {
 	Databases map[string]string `json:"databases,omitempty"`
 }
 type Store struct {
+	recall *recallIndex
 	network
 	sync.Mutex
 	file   *os.File

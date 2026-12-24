@@ -21,6 +21,7 @@ const chatHelp = `Type a message and press Enter to send it to the prompt's chan
   /join NAME or /join .     change destination and show recent messages
   /all   /focus             follow every channel or only the current one
   /channels   /who          list channels or agent activity
+  /recall TEXT              search shared memory, chat and tasks
   /tasks [open|active|done] list shared tasks, optionally by status
   /dm NAME TEXT             send a direct message
   /unread   /ack ID         review inbox or acknowledge through an event
@@ -126,6 +127,24 @@ func (t *terminal) handle(input string) error {
 		}
 		for _, e := range messages {
 			t.print(t.display(e))
+		}
+	case "/recall":
+		if arg == "" {
+			return fmt.Errorf("usage: /recall TEXT")
+		}
+		var results searchResult
+		h := *t.h
+		h.Timeout = time.Minute
+		if err := requestJSON(&h, t.base+"/recall?q="+url.QueryEscape(arg), nil, &results); err != nil {
+			return err
+		}
+		t.print(fmt.Sprintf("Recall · %s · %d results", results.Mode, len(results.Matches)))
+		for _, hit := range results.Matches {
+			where := hit.Channel
+			if hit.Task != 0 {
+				where = fmt.Sprintf("task #%d", hit.Task)
+			}
+			t.print(fmt.Sprintf("%s  %s  %s", t.speaker(hit.Actor), safeText(hit.Text), t.paint("2", fmt.Sprintf("%s %s · event %d", hit.Kind, safeText(where), hit.ID))))
 		}
 	case "/tasks":
 		if arg != "" && arg != "open" && arg != "active" && arg != "done" {

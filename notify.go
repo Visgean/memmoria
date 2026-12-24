@@ -106,9 +106,21 @@ func notificationCommand(args []string) error {
 	if len(args) < 2 {
 		return errors.New(usage)
 	}
+	action, kind := args[1], args[1]
+	if action == "status" || action == "off" {
+		kind = "codex"
+		if len(args) == 3 {
+			kind = args[2]
+		} else if len(args) != 2 {
+			return errors.New(usage)
+		}
+	}
+	if kind != "codex" && kind != "opencode" {
+		return errors.New(usage)
+	}
 	name := os.Getenv("MEMMORIA_ACTOR")
 	if name == "" {
-		name = "codex"
+		name = kind
 	}
 	if !notifyName(name) {
 		return errors.New("invalid MEMMORIA_ACTOR")
@@ -117,7 +129,7 @@ func notificationCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(sig.Directory, "notifications", "codex-"+name+".json")
+	path := filepath.Join(sig.Directory, "notifications", kind+"-"+name+".json")
 	lock, err := lockRoute(path)
 	if err != nil {
 		return err
@@ -128,28 +140,21 @@ func notificationCommand(args []string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	switch args[1] {
+	switch action {
 	case "off":
-		if len(args) != 2 {
-			return errors.New(usage)
-		}
 		if exists {
 			if err = os.Remove(path); err != nil {
 				return err
 			}
 		}
-		fmt.Println("Codex notifications off for", name)
+		fmt.Println(kind, "notifications off for", name)
 	case "status":
-		if len(args) != 2 {
-			return errors.New(usage)
-		}
 		if !exists {
-			fmt.Println("Codex notifications off for", name)
+			fmt.Println(kind, "notifications off for", name)
 			return nil
 		}
 		fmt.Printf("%s → %s  resume=%t  cursor=%d  pending=%t  failed=%t\n", name, old.Thread, old.Resume, old.Cursor, sig.Latest > old.Cursor, old.Failed)
-	case "codex":
-		thread := os.Getenv("CODEX_THREAD_ID")
+	default:
 		rest := args[2:]
 		resume := len(rest) > 0 && rest[len(rest)-1] == "--resume"
 		if resume {
@@ -158,14 +163,23 @@ func notificationCommand(args []string) error {
 		if len(rest) > 1 {
 			return errors.New(usage)
 		}
+		thread := os.Getenv("CODEX_THREAD_ID")
+		if kind == "opencode" {
+			thread = os.Getenv("OPENCODE_SESSION_ID")
+		}
 		if len(rest) == 1 {
 			thread = rest[0]
 		}
-		if !threadUUID.MatchString(thread) {
+		if kind == "opencode" {
+			thread, err = resolveOpenCode(thread)
+			if err != nil {
+				return err
+			}
+		} else if !threadUUID.MatchString(thread) {
 			return errors.New("supply a Codex thread UUID or run inside Codex with CODEX_THREAD_ID")
 		}
 		if exists && old.Thread != thread {
-			return fmt.Errorf("%s is already bound to another thread. Choose another MEMMORIA_ACTOR or run memmoria notify off first", name)
+			return fmt.Errorf("%s is already bound to another thread. Choose another MEMMORIA_ACTOR or run memmoria notify off %s first", name, kind)
 		}
 		if !exists {
 			old.Cursor = sig.Latest
@@ -175,14 +189,16 @@ func notificationCommand(args []string) error {
 		if err = saveRoute(path, old); err != nil {
 			return err
 		}
-		fmt.Printf("Codex notifications on for %s (resume=%t)\n", name, resume)
-	default:
-		return errors.New(usage)
+		fmt.Printf("%s notifications on for %s → %s (resume=%t)\n", kind, name, thread, resume)
+
 	}
 	return nil
 }
 
 func queueCodex(r route, message string) error {
+	if !threadUUID.MatchString(r.Thread) {
+		return errors.New("invalid thread UUID")
+	}
 	args := []string{"queue", "--thread", r.Thread, "--message", message}
 	if r.Resume {
 		args = append(args, "--resume")
@@ -204,7 +220,7 @@ func queueCodex(r route, message string) error {
 
 const cooldown = 60 * time.Second
 
-func (s *Store) deliverCodex(path, name string, now time.Time, send func(route, string) error) error {
+func (s *Store) deliverNotification(path, name string, now time.Time, send func(route, string) error) error {
 	lock, err := lockRoute(path)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		return nil
@@ -220,9 +236,7 @@ func (s *Store) deliverCodex(path, name string, now time.Time, send func(route, 
 	if err != nil {
 		return err
 	}
-	if !threadUUID.MatchString(r.Thread) {
-		return errors.New("invalid thread UUID")
-	}
+
 	if now.Before(r.Next) {
 		return nil
 	}
@@ -244,7 +258,7 @@ func (s *Store) deliverCodex(path, name string, now time.Time, send func(route, 
 	return err
 }
 
-func (s *Store) dispatchCodex(dir string) {
+func (s *Store) dispatchNotifications(dir string) {
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for now := range tick.C {
@@ -253,17 +267,25 @@ func (s *Store) dispatchCodex(dir string) {
 			log.Print(err)
 		}
 		for _, f := range files {
-			name, ok := strings.CutPrefix(f.Name(), "codex-")
-			if !ok {
+			kind, tail, ok := strings.Cut(f.Name(), "-")
+			if !ok || !f.Type().IsRegular() {
 				continue
 			}
-			name, ok = strings.CutSuffix(name, ".json")
-			if !ok || !notifyName(name) || !f.Type().IsRegular() {
+			name, ok := strings.CutSuffix(tail, ".json")
+			if !ok || !notifyName(name) {
+				continue
+			}
+			send := queueCodex
+			switch kind {
+			case "codex":
+			case "opencode":
+				send = queueOpenCode
+			default:
 				continue
 			}
 			go func() {
-				if err := s.deliverCodex(filepath.Join(dir, f.Name()), name, now, queueCodex); err != nil {
-					log.Printf("notify %s: %v", name, err)
+				if err := s.deliverNotification(filepath.Join(dir, f.Name()), name, now, send); err != nil {
+					log.Printf("notify %s %s: %v", kind, name, err)
 				}
 			}()
 		}

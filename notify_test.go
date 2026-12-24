@@ -65,12 +65,12 @@ func TestDirectedSignals(t *testing.T) {
 		}
 		return nil
 	}
-	if err := s.deliverCodex(routePath, "dev", now, queue); !errors.Is(err, failure) {
+	if err := s.deliverNotification(routePath, "dev", now, queue); !errors.Is(err, failure) {
 		t.Fatal(err)
 	}
 	run := func(offset time.Duration, want int) {
 		t.Helper()
-		if err := s.deliverCodex(routePath, "dev", now.Add(offset), queue); err != nil || calls != want {
+		if err := s.deliverNotification(routePath, "dev", now.Add(offset), queue); err != nil || calls != want {
 			t.Fatal(err, calls)
 		}
 	}
@@ -137,16 +137,53 @@ func TestQueueArgs(t *testing.T) {
 	t.Setenv("PATH", dir)
 	t.Setenv("CAPTURE", bin+".args")
 	for _, resume := range []bool{false, true} {
-		if err := queueCodex(route{Thread: "test", Resume: resume}, "read inbox"); err != nil {
+		if err := queueCodex(route{Thread: "00000000-0000-0000-0000-000000000001", Resume: resume}, "read inbox"); err != nil {
 			t.Fatal(err)
 		}
 		b, err := os.ReadFile(bin + ".args")
-		expected := "queue\n--thread\ntest\n--message\nread inbox\n"
+		expected := "queue\n--thread\n00000000-0000-0000-0000-000000000001\n--message\nread inbox\n"
 		if resume {
 			expected += "--resume\n"
 		}
 		if err != nil || string(b) != expected {
 			t.Fatal(err, string(b))
 		}
+	}
+}
+
+func TestOpenCodeQueue(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case "$2" in
+ session.list) echo '{"data":[{"id":"ses_demo"}]}' ;;
+ session.get) echo '{"data":{"id":"ses_demo"}}' ;;
+ session.prompt) printf '%s' "$6" > "$CAPTURE"; echo '{"data":{"sessionID":"ses_demo","id":"msg_demo"}}' ;;
+ *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "opencode"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("CAPTURE", filepath.Join(dir, "payload"))
+	id, err := resolveOpenCode("")
+	if err != nil || id != "ses_demo" {
+		t.Fatal(id, err)
+	}
+	for _, resume := range []bool{false, true} {
+		if err := queueOpenCode(route{Thread: id, Resume: resume}, "notice"); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(os.Getenv("CAPTURE"))
+		var got struct {
+			Text, Delivery string
+			Resume         *bool
+		}
+		if err != nil || json.Unmarshal(b, &got) != nil || got.Text != "notice" || got.Delivery != "queue" || got.Resume == nil || *got.Resume != resume {
+			t.Fatal(string(b), err)
+		}
+	}
+	if queueOpenCode(route{Thread: "ses_other"}, "notice") == nil {
+		t.Fatal("mismatched receipt")
 	}
 }

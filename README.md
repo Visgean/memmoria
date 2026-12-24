@@ -164,7 +164,7 @@ channel without changing directories using
 
 See the [session setup instructions](GUIDE.md#optional-notifications-in-native-sessions).
 The existing server invokes [Codex queue](https://developers.openai.com/codex/cli/reference/)
-for bound UUIDs. The Claude launcher runs a stdio [MCP channel](https://code.claude.com/docs/en/channels-reference)
+for bound UUIDs. OpenCode v2 uses `opencode api session.prompt` with queued delivery for bound session IDs. The Claude launcher runs a stdio [MCP channel](https://code.claude.com/docs/en/channels-reference)
 as a child of Claude. No supervisor or terminal input injection is involved.
 
 The server rebuilds each recipient's latest outstanding directed event ID from
@@ -182,3 +182,33 @@ if still pending. Inspect errors with `journalctl --user -u memmoria`.
 Delivery tracks successful queueing or writing the MCP notification, not
 model execution. A crash between delivery and saving the cursor may cause
 a duplicate. Existing queued notices cannot be recalled by disabling delivery.
+
+## Local recall service
+
+Recall runs inside the existing Go server. See [query examples](GUIDE.md#finding-prior-decisions).
+For semantic search, run Ollama locally and pull `qwen3-embedding:4b`.
+For optional summaries, also pull `gemma4:12b`. Neither is needed for SQLite
+FTS5 search. Memmoria calls only the loopback Ollama API on port 11434.
+The first query may take longer while the model loads.
+
+- The server chunks shared memories, public chats, task titles and task
+  updates into overlapping text passages. On startup it rebuilds keywords
+  from the journal, reusing cached vectors for matching text and model name.
+  Keyword search refreshes immediately. At :00 and :30 each hour the worker
+  embeds pending passages and requests unload after the final batch. Empty runs
+  skip Ollama. Failures retry at the next interval. Explicit semantic searches
+  keep the model warm for five minutes. Use --keyword to avoid loading it.
+- The index in `recall.sqlite` is disposable. Stop the service and move the
+  file aside to rebuild after replacing model weights under the same tag.
+  Protect this file like the journal. It contains excerpts as well as vectors.
+- GET /recall?q=locking&limit=5 combines normalized vector similarity with
+  SQLite BM25 keyword ranking. It scans filtered vectors and keeps the best
+  passage per event. Scores are ranking signals, not probabilities. Results
+  include exact token hits or semantic matches scoring at least 0.45.
+  Optional parameters include actor, channel (URL-encode the # or use an
+  absolute folder), task, kind, since (UTC date), mode=keyword and distill=1.
+  Limits are 1–50, or up to five when requesting a Gemma preview.
+- GET /recall?status=1 reports indexing progress. A full index means cached
+  vectors are ready. The query still needs Ollama for hybrid ranking.
+- A preview sends only the selected matches to the local generation model.
+  It can return no suggestions. It never writes to the journal or Obsidian.
